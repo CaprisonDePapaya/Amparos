@@ -1,0 +1,20 @@
+# Amparo server. Start or update it with:  docker compose up -d --force-recreate
+name: amparo
+services:
+  amparo:
+    image: node:24-alpine
+    container_name: amparo
+    init: true
+    restart: unless-stopped
+    command: node --no-warnings /app/server.mjs
+    ports:
+      - "8787:8787"
+    environment:
+      DATA_DIR: /data
+      WWW_DIR: /app/www
+      TZ: America/Puerto_Rico
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./www:/app/www:ro
+      # Everything you enter lives here. Back up this folder.
+      - ./data:/data

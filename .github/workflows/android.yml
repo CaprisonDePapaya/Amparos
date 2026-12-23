@@ -1,0 +1,130 @@
+name: Build and release
+
+# Every push: run the tests and build an APK (kept 14 days as an artifact).
+# Pushing a branch named release/0.2.0 or a tag v0.2.0, or running this by
+# hand with a version: also publish a GitHub Release with the signed app and
+# the server files. The in-app updater installs that release.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   AMPARO_SIGNING_PASSWORD  a long password you choose and keep. The first
+#                            release makes the signing key, encrypts it with
+#                            this and commits it. Losing it means everyone has
+#                            to uninstall before they can update. The repo is
+#                            public, so use a random one of 24 characters or more.
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, for example 0.2.0'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Version
+        id: ver
+        env:
+          TYPED: ${{ github.event.inputs.version }}
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v*) V="${GITHUB_REF_NAME#v}"; R=true ;;
+            refs/heads/release/*) V="${GITHUB_REF_NAME#release/}"; R=true ;;
+            *) V="$TYPED"; R=true; [ -n "$V" ] || { V=$(node -p "require('./package.json').version"); R=false; } ;;
+          esac
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 0.2.0"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "release=$R" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+      - run: npm test
+      - name: Build the app screens
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+        run: npx vite build && npx cap sync android
+
+      - name: Make the signing key (first release only)
+        if: steps.ver.outputs.release == 'true' && hashFiles('android/app/release.jks.enc') == ''
+        env:
+          SECRET: ${{ secrets.AMPARO_SIGNING_PASSWORD }}
+        run: |
+          [ -n "$SECRET" ] || { echo "::error::Add the AMPARO_SIGNING_PASSWORD secret before the first release."; exit 1; }
+          # The encrypted key is public, so a guessable password would not protect it.
+          [ "${#SECRET}" -ge 24 ] || { echo "::error::AMPARO_SIGNING_PASSWORD must be at least 24 characters. Use a random one from a password manager."; exit 1; }
+          export PW=$(printf '%s' "$SECRET" | sha256sum | cut -c1-64)
+          echo "::add-mask::$PW"
+          keytool -genkeypair -keystore /tmp/release.jks -storetype PKCS12 -alias amparo -keyalg RSA -keysize 4096 \
+            -validity 36500 -storepass:env PW -keypass:env PW -dname "CN=Amparo, O=Amparo, C=PR"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in /tmp/release.jks -out android/app/release.jks.enc -pass env:PW
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android/app/release.jks.enc
+          git commit -m "Add encrypted signing key"
+          git fetch origin "${{ github.event.repository.default_branch }}"
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"
+
+      - name: Unlock the signing key
+        if: hashFiles('android/app/release.jks.enc') != ''
+        env:
+          SECRET: ${{ secrets.AMPARO_SIGNING_PASSWORD }}
+        run: |
+          [ -n "$SECRET" ] || { echo "::error::The AMPARO_SIGNING_PASSWORD secret is missing."; exit 1; }
+          export PW=$(printf '%s' "$SECRET" | sha256sum | cut -c1-64)
+          echo "::add-mask::$PW"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in android/app/release.jks.enc -out android/app/release.jks -pass env:PW
+          printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=amparo\nkeyPassword=%s\n' "$PW" "$PW" > android/key.properties
+
+      - name: Build the APK
+        working-directory: android
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          APP_BUILD: ${{ github.run_number }}
+          UPDATE_REPO: ${{ github.repository }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "../amparo-$APP_VERSION.apk"
+
+      - name: Pack the server
+        run: sh server/pack.sh "amparo-server-${{ steps.ver.outputs.version }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amparo-${{ steps.ver.outputs.version }}-${{ github.run_number }}
+          path: |
+            amparo-*.apk
+            amparo-server-*.zip
+          retention-days: 14
+
+      - name: Publish the release
+        if: steps.ver.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.ver.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" amparo-*.apk amparo-server-*.zip --clobber
+          else
+            gh release create "$TAG" amparo-*.apk amparo-server-*.zip --title "Amparo $TAG" --generate-notes --target "$GITHUB_SHA"
+          fi

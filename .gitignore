@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-demo/
+shots/
+data/
+*.log
+android/key.properties
+android/app/release.jks
+amparo-server-*.zip
+amparo-*.apk

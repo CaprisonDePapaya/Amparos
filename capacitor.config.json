@@ -1,0 +1,8 @@
+{
+  "appId": "com.caprisondepapaya.amparo",
+  "appName": "Amparo",
+  "webDir": "dist",
+  "server": { "androidScheme": "http", "cleartext": true },
+  "android": { "allowMixedContent": true },
+  "plugins": { "LocalNotifications": { "smallIcon": "ic_stat_paw", "iconColor": "#FFC93C" } }
+}
