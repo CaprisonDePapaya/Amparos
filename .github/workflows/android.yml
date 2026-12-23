@@ -6,7 +6,7 @@ name: Build and release
 # the server files. The in-app updater installs that release.
 #
 # Repository secrets (Settings > Secrets and variables > Actions):
-#   AMPARO_SIGNING_PASSWORD  a long password you choose and keep. The first
+#   AMPAROS                  a long password you choose and keep. The first
 #                            release makes the signing key, encrypts it with
 #                            this and commits it. Losing it means everyone has
 #                            to uninstall before they can update. The repo is
@@ -67,11 +67,11 @@ jobs:
       - name: Make the signing key (first release only)
         if: steps.ver.outputs.release == 'true' && hashFiles('android/app/release.jks.enc') == ''
         env:
-          SECRET: ${{ secrets.AMPARO_SIGNING_PASSWORD }}
+          SECRET: ${{ secrets.AMPAROS }}
         run: |
-          [ -n "$SECRET" ] || { echo "::error::Add the AMPARO_SIGNING_PASSWORD secret before the first release."; exit 1; }
+          [ -n "$SECRET" ] || { echo "::error::Add the AMPAROS secret before the first release."; exit 1; }
           # The encrypted key is public, so a guessable password would not protect it.
-          [ "${#SECRET}" -ge 24 ] || { echo "::error::AMPARO_SIGNING_PASSWORD must be at least 24 characters. Use a random one from a password manager."; exit 1; }
+          [ "${#SECRET}" -ge 24 ] || { echo "::error::AMPAROS must be at least 24 characters. Use a random one from a password manager."; exit 1; }
           export PW=$(printf '%s' "$SECRET" | sha256sum | cut -c1-64)
           echo "::add-mask::$PW"
           keytool -genkeypair -keystore /tmp/release.jks -storetype PKCS12 -alias amparo -keyalg RSA -keysize 4096 \
@@ -87,9 +87,9 @@ jobs:
       - name: Unlock the signing key
         if: hashFiles('android/app/release.jks.enc') != ''
         env:
-          SECRET: ${{ secrets.AMPARO_SIGNING_PASSWORD }}
+          SECRET: ${{ secrets.AMPAROS }}
         run: |
-          [ -n "$SECRET" ] || { echo "::error::The AMPARO_SIGNING_PASSWORD secret is missing."; exit 1; }
+          [ -n "$SECRET" ] || { echo "::error::The AMPAROS secret is missing."; exit 1; }
           export PW=$(printf '%s' "$SECRET" | sha256sum | cut -c1-64)
           echo "::add-mask::$PW"
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in android/app/release.jks.enc -out android/app/release.jks -pass env:PW
